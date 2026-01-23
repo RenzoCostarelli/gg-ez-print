@@ -11,7 +11,7 @@ import (
 // startServer starts the HTTP server in a goroutine
 func startServer() {
 	http.HandleFunc("/ws", handleConnections)
-	fmt.Println("Servidor WebSocket corriendo en :8080")
+	logToConsole("Servidor WebSocket iniciado en :8080")
 	if err := http.ListenAndServe(":8080", nil); err != nil {
 		log.Fatal("Error al iniciar el servidor:", err)
 	}
@@ -48,7 +48,13 @@ func onReady() {
 
 	systray.AddSeparator()
 
-	mOpen := systray.AddMenuItem("Abrir en navegador", "Abre localhost:8080 en el navegador")
+	mToggleConsole := systray.AddMenuItem(getConsoleMenuText(), "Mostrar/ocultar la consola")
+
+	systray.AddSeparator()
+
+	// Add startup toggle menu item
+	mStartup := systray.AddMenuItem(getStartupMenuText(), "Iniciar automáticamente con Windows")
+
 	mQuit := systray.AddMenuItem("Salir", "Cierra el servidor")
 
 	// Start the web server in a separate goroutine
@@ -61,11 +67,12 @@ func onReady() {
 
 			// Update status menu item
 			count := getConnectionCount()
-			if count == 0 {
+			switch count {
+			case 0:
 				mStatus.SetTitle("Conexiones: 0")
-			} else if count == 1 {
+			case 1:
 				mStatus.SetTitle("Conexiones: 1")
-			} else {
+			default:
 				mStatus.SetTitle(fmt.Sprintf("Conexiones: %d", count))
 			}
 		}
@@ -75,11 +82,21 @@ func onReady() {
 	go func() {
 		for {
 			select {
-			case <-mOpen.ClickedCh:
-				// Open browser (Windows-specific)
-				openBrowser("http://localhost:8080")
+			case <-mToggleConsole.ClickedCh:
+				if isConsoleVisible() {
+					hideConsole()
+				} else {
+					showConsole()
+				}
+				mToggleConsole.SetTitle(getConsoleMenuText())
+			case <-mStartup.ClickedCh:
+				if err := toggleStartup(); err != nil {
+					fmt.Printf("Error al cambiar configuración de inicio: %v\n", err)
+				}
+				// Update menu text to reflect new state
+				mStartup.SetTitle(getStartupMenuText())
 			case <-mQuit.ClickedCh:
-				fmt.Println("Cerrando servidor...")
+				logToConsole("Cerrando servidor...")
 				systray.Quit()
 				return
 			}
@@ -89,10 +106,26 @@ func onReady() {
 
 // onExit is called when the system tray is about to quit
 func onExit() {
-	fmt.Println("Servidor detenido")
+	logToConsole("Servidor detenido")
 }
 
 // runSystemTray initializes and runs the system tray application
 func runSystemTray() {
 	systray.Run(onReady, onExit)
+}
+
+// getStartupMenuText returns the menu text with checkbox indicator
+func getStartupMenuText() string {
+	if isStartupEnabled() {
+		return "✓ Iniciar con Windows"
+	}
+	return "   Iniciar con Windows"
+}
+
+// getConsoleMenuText returns the menu text for console toggle
+func getConsoleMenuText() string {
+	if isConsoleVisible() {
+		return "Ocultar Consola"
+	}
+	return "Mostrar Consola"
 }
