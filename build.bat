@@ -23,7 +23,7 @@ if %ERRORLEVEL% EQU 0 (
     REM Build the executable
     echo.
     echo Building executable...
-    go build -ldflags -H=windowsgui -o gg-ez-print.exe
+    go build -o gg-ez-print.exe
 
     if %ERRORLEVEL% EQU 0 (
         echo.

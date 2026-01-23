@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"log"
 	"net/http"
 	"sync"
@@ -44,7 +43,7 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	fmt.Printf("Cliente conectado (total: %d)\n", currentCount)
+	logToConsole("Cliente conectado (total: %d)", currentCount)
 
 	// Defer cleanup: decrement connection count
 	defer func() {
@@ -54,7 +53,7 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 		remaining := activeConnections
 		connectionMutex.Unlock()
 
-		fmt.Printf("Cliente desconectado (restantes: %d)\n", remaining)
+		logToConsole("Cliente desconectado (restantes: %d)", remaining)
 
 		if nowZero {
 			// Notify that we have no more connections
@@ -73,11 +72,12 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 
-		fmt.Println("Acción recibida:", msg.Action)
+		logToConsole("Acción recibida: %s", msg.Action)
 
-		if msg.Action == "list" {
+		switch msg.Action {
+		case "list":
 			handleListPrinters(conn)
-		} else if msg.Action == "print" {
+		case "print":
 			handlePrint(conn, msg.Data)
 		}
 	}
@@ -86,7 +86,7 @@ func handleConnections(w http.ResponseWriter, r *http.Request) {
 // handleListPrinters sends the list of available printers to the client
 func handleListPrinters(conn *websocket.Conn) {
 	printers := getWindowsPrinters()
-	fmt.Printf("Found %d printers\n", len(printers))
+	logToConsole("Se encontraron %d impresoras", len(printers))
 
 	conn.WriteJSON(map[string]interface{}{
 		"type":     "printer_list",
@@ -99,9 +99,10 @@ func handlePrint(conn *websocket.Conn, job PrintJob) {
 	rawBytes := formatESCPOSTicket(job)
 	var printErr error
 
-	if job.Type == "Network" {
+	switch job.Type {
+	case "Network":
 		printErr = printToNetwork(job.PrinterName, rawBytes)
-	} else {
+	default:
 		printErr = printToUSB(job.PrinterName, rawBytes)
 	}
 
