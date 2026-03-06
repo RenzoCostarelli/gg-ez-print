@@ -8,11 +8,23 @@ import (
 	"github.com/getlantern/systray"
 )
 
-// startServer starts the HTTP server in a goroutine
+const serverPort = "8443"
+
+// startServer starts the HTTPS/WSS server in a goroutine
 func startServer() {
 	http.HandleFunc("/ws", handleConnections)
-	logToConsole("Servidor WebSocket iniciado en :8080")
-	if err := http.ListenAndServe(":8080", nil); err != nil {
+
+	localIP := getLocalIP()
+	certFile, keyFile := getCertPaths()
+
+	if err := ensureCertificate(localIP); err != nil {
+		log.Fatal("Error generando certificado TLS:", err)
+	}
+
+	addr := ":" + serverPort
+	logToConsole("Servidor WebSocket seguro iniciado en wss://%s%s/ws", localIP, addr)
+
+	if err := http.ListenAndServeTLS(addr, certFile, keyFile, nil); err != nil {
 		log.Fatal("Error al iniciar el servidor:", err)
 	}
 }
@@ -45,6 +57,13 @@ func onReady() {
 	// Add menu items
 	mStatus := systray.AddMenuItem("Conexiones: 0", "Número de clientes conectados")
 	mStatus.Disable() // Make it non-clickable, just informational
+
+	localIP := getLocalIP()
+	serverAddr := fmt.Sprintf("Dirección: %s:%s", localIP, serverPort)
+	mAddr := systray.AddMenuItem(serverAddr, "Dirección WSS del servidor")
+	mAddr.Disable()
+
+	mTrustCert := systray.AddMenuItem("Abrir para confiar cert.", "Abre el navegador para aceptar el certificado TLS")
 
 	systray.AddSeparator()
 
@@ -82,6 +101,8 @@ func onReady() {
 	go func() {
 		for {
 			select {
+			case <-mTrustCert.ClickedCh:
+				openBrowser(fmt.Sprintf("https://%s:%s", localIP, serverPort))
 			case <-mToggleConsole.ClickedCh:
 				if isConsoleVisible() {
 					hideConsole()
