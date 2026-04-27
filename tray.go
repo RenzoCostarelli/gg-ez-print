@@ -21,6 +21,11 @@ func startServer() {
 		log.Fatal("Error generando certificado TLS:", err)
 	}
 
+	caCertFile, _ := getCACertPaths()
+	if err := ensureCATrusted(caCertFile); err != nil {
+		logToConsole("ADVERTENCIA: No se pudo instalar la CA: %v", err)
+	}
+
 	addr := ":" + serverPort
 	logToConsole("Servidor WebSocket seguro iniciado en wss://%s%s/ws", localIP, addr)
 
@@ -63,7 +68,7 @@ func onReady() {
 	mAddr := systray.AddMenuItem(serverAddr, "Dirección WSS del servidor")
 	mAddr.Disable()
 
-	mTrustCert := systray.AddMenuItem("Abrir para confiar cert.", "Abre el navegador para aceptar el certificado TLS")
+	mTrustCert := systray.AddMenuItem("Instalar certificado CA", "Instala la CA local en el almacén de confianza de Windows")
 
 	systray.AddSeparator()
 
@@ -102,7 +107,12 @@ func onReady() {
 		for {
 			select {
 			case <-mTrustCert.ClickedCh:
-				openBrowser(fmt.Sprintf("https://%s:%s", localIP, serverPort))
+				caCertFile, _ := getCACertPaths()
+				if err := installCATrust(caCertFile); err != nil {
+					logToConsole("Error instalando CA: %v", err)
+				} else {
+					logToConsole("CA instalada correctamente")
+				}
 			case <-mToggleConsole.ClickedCh:
 				if isConsoleVisible() {
 					hideConsole()
