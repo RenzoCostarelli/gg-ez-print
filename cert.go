@@ -43,6 +43,11 @@ func getCertPaths() (certFile, keyFile string) {
 	return filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
 }
 
+func getCACertPaths() (caCertFile, caKeyFile string) {
+	dir := getCertDir()
+	return filepath.Join(dir, "ca.pem"), filepath.Join(dir, "ca-key.pem")
+}
+
 // certMatchesIP returns true if the stored cert's SAN IPs include the given IP.
 func certMatchesIP(certFile, ip string) bool {
 	data, err := os.ReadFile(certFile)
@@ -69,29 +74,89 @@ func certMatchesIP(certFile, ip string) bool {
 	return false
 }
 
-// ensureCertificate generates a new self-signed TLS certificate if one does not
-// exist or if the current LAN IP is not covered by the existing certificate.
-func ensureCertificate(localIP string) error {
-	certFile, keyFile := getCertPaths()
-
-	if err := os.MkdirAll(getCertDir(), 0700); err != nil {
+// generateCA creates a local CA certificate and key, storing them at caCertFile and caKeyFile.
+func generateCA(caCertFile, caKeyFile string) error {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
 		return err
 	}
 
-	if _, err := os.Stat(certFile); err == nil {
-		if certMatchesIP(certFile, localIP) {
-			return nil // cert exists and covers current IP
-		}
-		logToConsole("IP cambió o cert no coincide — regenerando certificado...")
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()),
+		Subject: pkix.Name{
+			Organization: []string{"GG EZ Print Local CA"},
+			CommonName:   "GG EZ Print CA",
+		},
+		NotBefore:             time.Now().Add(-time.Minute),
+		NotAfter:              time.Now().Add(10 * 365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
 	}
 
-	return generateSelfSignedCert(certFile, keyFile, localIP)
+	certDER, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		return err
+	}
+
+	certOut, err := os.Create(caCertFile)
+	if err != nil {
+		return err
+	}
+	defer certOut.Close()
+	if err := pem.Encode(certOut, &pem.Block{Type: "CERTIFICATE", Bytes: certDER}); err != nil {
+		return err
+	}
+
+	keyOut, err := os.OpenFile(caKeyFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	if err != nil {
+		return err
+	}
+	defer keyOut.Close()
+	keyBytes, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return err
+	}
+	if err := pem.Encode(keyOut, &pem.Block{Type: "EC PRIVATE KEY", Bytes: keyBytes}); err != nil {
+		return err
+	}
+
+	logToConsole("CA local generada: %s", caCertFile)
+	return nil
 }
 
-// generateSelfSignedCert creates an ECDSA P-256 key and a self-signed certificate
-// that includes localIP and 127.0.0.1 as Subject Alternative Names.
-func generateSelfSignedCert(certFile, keyFile, localIP string) error {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+// generateLeafCert creates a server certificate signed by the local CA.
+func generateLeafCert(certFile, keyFile, caCertFile, caKeyFile, localIP string) error {
+	// Load CA cert
+	caCertData, err := os.ReadFile(caCertFile)
+	if err != nil {
+		return err
+	}
+	caBlock, _ := pem.Decode(caCertData)
+	if caBlock == nil {
+		return os.ErrInvalid
+	}
+	caCert, err := x509.ParseCertificate(caBlock.Bytes)
+	if err != nil {
+		return err
+	}
+
+	// Load CA key
+	caKeyData, err := os.ReadFile(caKeyFile)
+	if err != nil {
+		return err
+	}
+	caKeyBlock, _ := pem.Decode(caKeyData)
+	if caKeyBlock == nil {
+		return os.ErrInvalid
+	}
+	caKey, err := x509.ParseECPrivateKey(caKeyBlock.Bytes)
+	if err != nil {
+		return err
+	}
+
+	// Generate leaf key
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return err
 	}
@@ -107,15 +172,15 @@ func generateSelfSignedCert(certFile, keyFile, localIP string) error {
 			Organization: []string{"GG EZ Print"},
 			CommonName:   "GG EZ Print Local Server",
 		},
-		NotBefore:             time.Now().Add(-time.Minute),
-		NotAfter:              time.Now().Add(10 * 365 * 24 * time.Hour),
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		BasicConstraintsValid: true,
-		IPAddresses:           ipAddresses,
+		NotBefore:   time.Now().Add(-time.Minute),
+		NotAfter:    time.Now().Add(2 * 365 * 24 * time.Hour),
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses: ipAddresses,
 	}
 
-	certDER, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	// Sign with CA key (not self-signed)
+	certDER, err := x509.CreateCertificate(rand.Reader, template, caCert, &leafKey.PublicKey, caKey)
 	if err != nil {
 		return err
 	}
@@ -134,7 +199,7 @@ func generateSelfSignedCert(certFile, keyFile, localIP string) error {
 		return err
 	}
 	defer keyOut.Close()
-	keyBytes, err := x509.MarshalECPrivateKey(key)
+	keyBytes, err := x509.MarshalECPrivateKey(leafKey)
 	if err != nil {
 		return err
 	}
@@ -144,4 +209,30 @@ func generateSelfSignedCert(certFile, keyFile, localIP string) error {
 
 	logToConsole("Certificado TLS generado para IP: %s", localIP)
 	return nil
+}
+
+// ensureCertificate ensures a local CA and a CA-signed server certificate exist
+// for the given localIP. Regenerates only the leaf cert if the IP changes.
+func ensureCertificate(localIP string) error {
+	if err := os.MkdirAll(getCertDir(), 0700); err != nil {
+		return err
+	}
+
+	caCertFile, caKeyFile := getCACertPaths()
+	if _, err := os.Stat(caCertFile); err != nil {
+		logToConsole("Generando CA local...")
+		if err := generateCA(caCertFile, caKeyFile); err != nil {
+			return err
+		}
+	}
+
+	certFile, keyFile := getCertPaths()
+	if _, err := os.Stat(certFile); err == nil {
+		if certMatchesIP(certFile, localIP) {
+			return nil
+		}
+		logToConsole("IP cambió o cert no coincide — regenerando certificado...")
+	}
+
+	return generateLeafCert(certFile, keyFile, caCertFile, caKeyFile, localIP)
 }

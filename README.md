@@ -1,19 +1,21 @@
 # GG EZ Print
 
-A lightweight Windows system tray application that provides WebSocket access to local printers for web applications.
+A lightweight Windows system tray application that provides secure WebSocket access to local printers for web applications.
 
 ## Overview
 
-GG EZ Print acts as a bridge between web applications and local printers (USB and network). Since browsers cannot directly access system printers due to security restrictions, this application runs locally and exposes a WebSocket API on `localhost:8080`.
+GG EZ Print acts as a bridge between web applications and local printers (USB and network). Since browsers cannot directly access system printers due to security restrictions, this application runs locally and exposes a **secure WebSocket API (WSS) on port 8443**.
 
 ### Key Features
 
-- **WebSocket Server** - Simple API for listing printers and sending print jobs
+- **Secure WebSocket Server (WSS)** - TLS-encrypted API for listing printers and sending print jobs
+- **Local CA Certificate** - Generates a trusted local CA and installs it in the Windows certificate store, eliminating browser security warnings
 - **System Tray Integration** - Runs quietly in the background with status indicators
 - **Dynamic Status Icons** - Green icon when clients are connected, red when idle
 - **USB & Network Printer Support** - Works with Windows system printers and direct network connections
 - **ESC/POS Support** - Built-in support for thermal receipt printers
-- **No Console Window** - Clean system tray-only interface
+- **Windows Autostart** - Optional startup with Windows via the tray menu
+- **No Console Window** - Clean system tray-only interface (console can be toggled from the tray)
 
 ## Prerequisites
 
@@ -28,18 +30,15 @@ GG EZ Print acts as a bridge between web applications and local printers (USB an
 1. Download `gg-ez-print.exe`
 2. Ensure icon files (`printerGreen.ico`, `printerRed.ico`) are in the same directory
 3. Double-click to run
+4. On first launch, Windows will ask to install the local CA certificate — click **Yes**
 
 ### Option 2: Build from Source
 
 ```bash
-# Clone the repository
 git clone <repository-url>
-cd Printers
+cd gg-ez-print
 
-# Build with version info and icon
-.\build.bat
-
-# The executable will be created: gg-ez-print.exe
+go build -o gg-ez-print.exe .
 ```
 
 ## Usage
@@ -48,19 +47,35 @@ cd Printers
 
 1. Run `gg-ez-print.exe`
 2. The application starts in the system tray (no console window)
-3. **Red icon** = No connections (server idle)
-4. **Green icon** = Clients connected
+3. On **first launch**, Windows shows a dialog to install the local CA certificate — click **Yes** to enable trusted HTTPS in all browsers
+4. **Red icon** = No connections (server idle)
+5. **Green icon** = Clients connected
 
 ### System Tray Menu
 
 Right-click the tray icon to access:
-- **Conexiones: X** - Shows number of active connections
-- **Abrir en navegador** - Opens localhost:8080 in default browser
-- **Salir** - Closes the server
+
+| Item | Description |
+|---|---|
+| **Conexiones: X** | Number of active WebSocket connections (read-only) |
+| **Dirección: IP:8443** | Server WSS address (read-only) |
+| **Instalar certificado CA** | Re-triggers the Windows CA trust dialog if needed |
+| **Mostrar/Ocultar Consola** | Toggles the debug console window |
+| **Iniciar con Windows** | Enables/disables Windows autostart |
+| **Salir** | Closes the server |
+
+### Certificate Trust
+
+The application uses a two-layer certificate system to avoid browser warnings:
+
+1. A **local CA** is generated once and installed in the Windows current-user trusted root store
+2. A **server certificate** signed by that CA is issued for the current LAN IP
+
+Once the CA is installed, all Chromium-based browsers (Chrome, Edge) trust the server automatically. See [CERTIFICATE_TRUST.md](CERTIFICATE_TRUST.md) for Firefox instructions and advanced details.
 
 ### WebSocket API
 
-**Endpoint:** `ws://localhost:8080/ws`
+**Endpoint:** `wss://<localIP>:8443/ws`
 
 #### List Available Printers
 
@@ -141,59 +156,37 @@ Right-click the tray icon to access:
 
 ## Security Considerations
 
-### Important Security Notes
+- **TLS Encrypted** - All WebSocket traffic uses WSS (TLS 1.2+) with a locally-trusted certificate
+- **Local CA** - The CA private key never leaves the machine (`%APPDATA%\GGEZPrint\ca-key.pem`)
+- **No Authentication** - Any application on the local network can connect to the WebSocket server
+- **Open Origin Policy** - Accepts connections from any origin
+- **LAN Exposure** - The server binds to the machine's LAN IP, not just localhost
 
-⚠️ **This application is designed for local use only.** Please review these security implications:
-
-- **No Authentication** - Any application on your local machine can connect to the WebSocket server
-- **Open Origin Policy** - Accepts connections from any origin (`CheckOrigin: true`)
-- **Direct Printer Access** - Connected clients have full access to send print jobs to any configured printer
-- **Localhost Only** - Binds to `localhost:8080` by default (not exposed to network)
-- **No Encryption** - WebSocket communication is unencrypted (WS, not WSS)
-
-### Recommendations
-
-**For Safe Operation:**
-- ✅ Only run when actively needed
-- ✅ Ensure Windows Firewall blocks external access to port 8080
-- ✅ **Never** port-forward or expose to the internet
-- ✅ Only connect from trusted local web applications
-- ✅ Monitor the system tray icon to see when clients connect
-- ✅ Use in isolated/local networks (POS systems, restaurant environments)
-- ✅ Close the application when not in use
-
-**For Production Environments:**
-- Consider implementing authentication (API keys, JWT tokens)
-- Add origin whitelisting for specific trusted domains
-- Implement rate limiting to prevent print job spam
-- Add comprehensive logging for all print requests
-- Consider upgrading to WSS (WebSocket Secure) with self-signed certificates
-- Restrict printer access per client/session
-- Add confirmation prompts for high-value print operations
-
-### Risk Assessment
-
-| Risk | Likelihood | Impact | Mitigation |
-|------|-----------|--------|------------|
-| Malicious local app sends print jobs | Medium | Low | Run only when needed, monitor tray icon |
-| Port exposed to network | Low | High | Verify firewall settings, localhost binding |
-| Unauthorized web page access | Medium | Low | Close browser tabs, monitor connections |
+**Recommendations:**
+- Only run when actively needed
+- Ensure Windows Firewall blocks external access to port 8443
+- Never port-forward or expose to the internet
+- Monitor the tray icon to see when clients connect
+- Close the application when not in use
 
 ## Development
 
 ### Project Structure
 
 ```
-Printers/
+gg-ez-print/
 ├── main.go              # Entry point
+├── tray.go              # System tray integration and server startup
 ├── handlers.go          # WebSocket handlers and connection tracking
 ├── printers.go          # Printer discovery and printing functions
-├── tray.go              # System tray integration
+├── cert.go              # TLS certificate generation (local CA + leaf cert)
+├── ca_trust.go          # Windows CA trust store integration
+├── console.go           # Console window show/hide (Windows)
+├── startup.go           # Windows autostart via registry
 ├── icon.go              # Icon loading utilities
 ├── types.go             # Data structures (PrintJob, WSMessage, etc.)
-├── utils.go             # Helper functions (browser opening, etc.)
-├── versioninfo.json     # Windows version metadata
-├── build.bat            # Build script with icon/version embedding
+├── utils.go             # Helper functions
+├── CERTIFICATE_TRUST.md # Certificate trust instructions
 ├── printerIcon.ico      # Default application icon
 ├── printerGreen.ico     # Connected state icon
 └── printerRed.ico       # Disconnected state icon
@@ -202,14 +195,11 @@ Printers/
 ### Building
 
 ```bash
-# Build with full version info and icons
-.\build.bat
+# Build
+go build -o gg-ez-print.exe .
 
 # Run from source (for development)
 go run .
-
-# Build manually
-go build -ldflags -H=windowsgui -o gg-ez-print.exe
 ```
 
 ### Dependencies
@@ -217,8 +207,15 @@ go build -ldflags -H=windowsgui -o gg-ez-print.exe
 - [`github.com/gorilla/websocket`](https://github.com/gorilla/websocket) - WebSocket implementation
 - [`github.com/alexbrainman/printer`](https://github.com/alexbrainman/printer) - Windows printer access
 - [`github.com/getlantern/systray`](https://github.com/getlantern/systray) - System tray integration
+- [`golang.org/x/sys`](https://pkg.go.dev/golang.org/x/sys) - Windows registry and syscall access
 
 ## Troubleshooting
+
+### Browser still shows a security warning
+
+- Click **"Instalar certificado CA"** in the tray menu and accept the Windows dialog
+- If using Firefox, see [CERTIFICATE_TRUST.md](CERTIFICATE_TRUST.md) for additional steps
+- To reset all certificates, delete `%APPDATA%\GGEZPrint\` and restart the app
 
 ### Icon doesn't appear in system tray
 
@@ -228,12 +225,13 @@ go build -ldflags -H=windowsgui -o gg-ez-print.exe
 
 ### Can't connect to WebSocket
 
-- **Port already in use**: Check if another application is using port 8080
+- **Port already in use**: Check if another application is using port 8443
   ```bash
-  netstat -ano | findstr :8080
+  netstat -ano | findstr :8443
   ```
-- **Firewall blocking**: Check Windows Firewall settings for localhost exceptions
-- **Wrong URL**: Ensure you're connecting to `ws://localhost:8080/ws` (not `http://`)
+- **Firewall blocking**: Check Windows Firewall settings
+- **Wrong URL**: Ensure you're connecting to `wss://<localIP>:8443/ws` (not `ws://`)
+- **IP changed**: The server address is shown in the tray menu under **Dirección**
 
 ### Printer not found
 
@@ -241,7 +239,7 @@ go build -ldflags -H=windowsgui -o gg-ez-print.exe
 - Check that the printer name matches **exactly** (case-sensitive)
 - For USB printers, ensure the printer is online and ready
 - For network printers, verify IP address and port 9100 accessibility
-- Run PowerShell command to list printers:
+- Run PowerShell to list available printers:
   ```powershell
   Get-Printer | Select-Object Name
   ```
@@ -251,20 +249,18 @@ go build -ldflags -H=windowsgui -o gg-ez-print.exe
 - Check if the printer supports ESC/POS commands (for thermal printers)
 - Verify printer is online and has paper
 - For network printers, ensure firewall allows outbound connections to port 9100
-- Check application console output (run from command line to see errors)
+- Toggle the console from the tray menu (**Mostrar Consola**) to see detailed logs
 
 ## Example Client Code
 
-### JavaScript/Browser
+### JavaScript / Browser
 
 ```javascript
-// Connect to the server
-const ws = new WebSocket('ws://localhost:8080/ws');
+const serverIP = '192.168.1.50'; // Get this from the tray menu "Dirección"
+const ws = new WebSocket(`wss://${serverIP}:8443/ws`);
 
 ws.onopen = () => {
   console.log('Connected to printer server');
-
-  // List available printers
   ws.send(JSON.stringify({ action: 'list' }));
 };
 
@@ -274,7 +270,6 @@ ws.onmessage = (event) => {
   if (response.type === 'printer_list') {
     console.log('Available printers:', response.printers);
 
-    // Print a receipt
     ws.send(JSON.stringify({
       action: 'print',
       data: {
@@ -295,6 +290,16 @@ ws.onmessage = (event) => {
 ws.onerror = (error) => {
   console.error('WebSocket error:', error);
 };
+```
+
+### Next.js
+
+```typescript
+const GG_EZ_PRINT_URL = `wss://${serverIP}:8443/ws`;
+
+// No special cert handling needed — once the CA is installed on the
+// user's Windows machine, the browser trusts the connection automatically.
+const ws = new WebSocket(GG_EZ_PRINT_URL);
 ```
 
 ## License
